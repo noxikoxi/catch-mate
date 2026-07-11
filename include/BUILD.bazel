@@ -1,0 +1,16 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "headers",
+    hdrs = [
+        "config.h",
+        "evaluation.h",
+        "negamax.h",
+        "transposition_table.h",
+    ],
+    includes = ["."],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@catch_chess_core//include:headers",
+    ],
+)

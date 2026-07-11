@@ -1,0 +1,10 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
+
+cc_test(
+    name = "play",
+    srcs = ["test_play.cpp"],
+    deps = [
+        "//src:engine_lib",
+        "@googletest//:gtest_main",
+    ],
+)

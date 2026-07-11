@@ -1,0 +1,24 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "engine_lib",
+    srcs = [
+        "evaluation.cpp",
+        "negamax.cpp",
+        "transposition_table.cpp",
+    ],
+    deps = [
+        "@catch_chess_core//src:engine_core",
+        "//include:headers",
+    ],
+)
+
+cc_binary(
+    name = "chess_engine",
+    srcs = ["main.cpp"],
+    deps = [
+        ":engine_lib",
+    ],
+)

@@ -1,0 +1,439 @@
+#include <iostream>
+#include <chrono>
+#include <cstring>
+#include "evaluation.h"
+#include "moves.h"
+#include "transposition_table.h"
+#include "config.h"
+#include "negamax.h"
+
+#include "search_common.h"
+
+constexpr int MATE_VALUE = 30000;
+constexpr int MATE_THRESHOLD = 29000;
+
+namespace negamax {
+    std::chrono::steady_clock::time_point start_time;
+    long time_limit_ms = 2000;
+    moves::Move killer_moves[MAX_PLY][2];
+    moves::Move counter_moves[64][64];
+    U64 history[2][64][64]; // color, from, to
+
+    uint8_t global_age = 0;
+
+
+    void clear_history() {
+        std::memset(history, 0, sizeof(history));
+        std::memset(counter_moves, 0, sizeof(counter_moves));
+    }
+
+    inline int score_to_tt(const int score, const int ply) {
+        if (score > MATE_THRESHOLD)  return score + ply;
+        if (score < -MATE_THRESHOLD) return score - ply;
+        return score;
+    }
+
+    inline int score_from_tt(const int score, const int ply) {
+        if (score > MATE_THRESHOLD)  return score - ply;
+        if (score < -MATE_THRESHOLD) return score + ply;
+        return score;
+    }
+
+    void check_time(const int nodes_check=config::CHECK_TIME_AFTER_NODES) {
+        if ((search::nodes & nodes_check) == 0) {
+            const auto current_time = std::chrono::steady_clock::now();
+            const auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(current_time - start_time).count();
+            if (diff >= time_limit_ms) {
+                search::stop_search = true;
+            }
+        }
+    }
+
+    // Moves Ordering
+    // TT Move: 100,000
+    // Promotions: 15,000 - 15,900
+    // Winning Captures: 10,000 - 18,900
+    // Killer Moves: 9,000 - 9,500
+    // Countermoves: 8,000
+    // History Moves:  0 - 7,999
+    // Losing Trades: 0 - 100
+    U64 get_move_score(const moves::Move move, const moves::Move tt_move, const int ply, const Board& b, const moves::Move previous_move) {
+        if (move == tt_move) return 100000;
+
+        const auto flag = moves::get_flag(move);
+        const auto from = moves::get_from(move);
+        const auto to = moves::get_to(move);
+        const bool is_capture = (flag == moves::CAPTURE || flag == moves::EN_PASSANT);
+
+        // Promotions are good
+        if (flag >= moves::PROMOTION_KNIGHT) {
+            const int promo_bonus = (flag == moves::PROMOTION_QUEEN) ? 900 : 0;
+            return 15000 + promo_bonus;
+        }
+
+        // MVV-LVA (most valuable victim - least valuable attacker) with SEE
+        if (is_capture) {
+            const auto trade_gain = see(b, move);
+            if (trade_gain < 0) return std::max(0, 100 + trade_gain);
+            return 10000 + trade_gain;
+        }
+        // Killer moves
+        if (move == killer_moves[ply][0]) return 9500;
+        if (move == killer_moves[ply][1]) return 9000;
+
+        if (previous_move != 0) {
+            if (move == counter_moves[moves::get_from(previous_move)][moves::get_to(previous_move)]) {
+                return 8000;
+            }
+        }
+
+        // Quiet moves from history
+        U64 hist_score = history[b.color_to_move][from][to];
+        if (hist_score > 7899) hist_score = 7899;
+
+        return 100 + hist_score;
+    }
+
+    inline int get_capture_score(const moves::Move move, const Board& b) {
+        const auto flag = moves::get_flag(move);
+
+        if (flag >= moves::PROMOTION_KNIGHT) {
+            return 8000 + (flag == moves::PROMOTION_QUEEN ? 900 : 0);
+        }
+
+        if (flag == moves::EN_PASSANT) {
+            // Pawn is a victim and attacker
+            return 1000 + (100 * 10) - 100;
+        }
+
+        // MVV-LVA
+        const auto from = moves::get_from(move);
+        const auto to = moves::get_to(move);
+
+        const PIECE_TYPE attacker = b.get_piece_board()[from];
+        const PIECE_TYPE victim = b.get_piece_board()[to];
+
+        return 1000 + (CAPTURES_VALUES[victim] * 10) - CAPTURES_VALUES[attacker];
+    }
+
+    int quiescence(Board &b, int alpha, const int beta, const int ply) {
+        check_time(config::CHECK_TIME_AFTER_NODES / 2);
+        if (search::stop_search) return alpha;
+        ++search::nodes;
+        if (ply > search::max_seldepth) search::max_seldepth = ply;
+        const int eval = evaluate_board(b);
+
+        // beta cutoff
+        if (eval >= beta) { return beta;}
+        if (alpha < eval) { alpha = eval;}
+
+        moves::MoveList captures;
+        moves::generate_moves_qsearch(b, captures);
+
+        std::vector<int> scores(captures.size());
+        for (int i = 0; i < captures.size(); ++i) {
+            scores[i] = get_capture_score(captures.moves[i], b);
+        }
+
+        for (int i = 0; i < captures.size(); ++i) {
+            // Skip not worth trades
+            if (see(b, captures.moves[i]) < 0) continue;
+
+            for (int j = i + 1; j < captures.size(); ++j) {
+                if (scores[j] > scores[i]) {
+                    std::swap(scores[i], scores[j]);
+                    std::swap(captures.moves[i], captures.moves[j]);
+                }
+            }
+
+            const moves::Move m = captures.moves[i];
+
+            b.make_move(m);
+
+            if (b.is_square_attacked(b.king_sq[b.color_to_move ^ 1], b.color_to_move)) {
+                b.unmake_move(m);
+                continue;
+            }
+
+            const int score = -quiescence(b, -beta, -alpha, ply+1);
+            b.unmake_move(m);
+
+            if (score >= beta) { return beta;}
+            if (score > alpha) { alpha = score;}
+        }
+
+        return alpha;
+    }
+
+    int negamax(Board &b, const int depth, const int ply, int alpha, const int beta, const moves::Move previous_move=0) {
+        check_time();
+        if (search::stop_search) return alpha;
+        ++search::nodes;
+
+        // Draw
+        if (ply > 0 && (b.is_repetition() || b.is_fifty_moves())) {
+            return 0;
+        }
+
+        const int old_alpha = alpha;
+        const TTEntry* entry = tt::table.get(b.hash());
+        if (entry != nullptr && entry->depth >= depth) {
+            const int tt_score = score_from_tt(entry->score, ply);
+
+            if (entry->flag == HashFlag::EXACT) {return tt_score;}
+            if (entry->flag == HashFlag::ALPHA && tt_score <= alpha) {return alpha;}
+            if (entry->flag == HashFlag::BETA && tt_score >= beta) {return beta;}
+        }
+
+        // --- REVERSE FUTILITY PRUNING (Static Null Move Pruning) ---
+        // Should work only on low depth
+        if (depth <= 3 && !b.is_in_check() && std::abs(beta) < MATE_THRESHOLD) {
+            const int margin = config::RFP_MARGIN_BASE * depth; // Error margin, depending on depth
+            if (evaluate_board(b) - margin >= beta) {
+                return beta; // Cutoff: Position is so good, that probably we will win every move
+            }
+        }
+
+        // --- NULL MOVE PRUNING ---
+        if (depth >= 3 && ply > 0 && !b.is_in_check()) {
+            // Avoid NMP with only pawns and king position
+            const U64 pieces = b.occupied_bitboards[b.color_to_move];
+            const U64 pawns = b.get_piece_bitboard(b.color_to_move, PAWN);
+            const U64 king = b.get_piece_bitboard(b.color_to_move, KING);
+
+            if ((pieces ^ (pawns | king)) != 0) {
+                b.make_null_move();
+                // Standard reduction in depth r=2
+                const int score = -negamax(b, depth - 3, ply + 1, -beta, -beta+1);
+                b.unmake_null_move();
+
+                if (score >= beta) {
+                    // Do not trust in mates, when pruning
+                    return score >= MATE_THRESHOLD ? beta : score;
+                }
+            }
+        }
+
+        if (depth <= 0) {
+            return quiescence(b, alpha, beta, ply+1);
+        }
+
+        const moves::Move tt_move = (entry != nullptr) ? entry->best_move : 0;
+        moves::MoveList list;
+        moves::generate_legal_moves(b, list);
+
+        if (list.size() == 0) { // No legal moves, game over
+            if (b.is_square_attacked(b.king_sq[b.color_to_move], static_cast<COLOR>(b.color_to_move ^ 1))) {
+                return -MATE_VALUE + ply;
+            }
+            return 0; // Pat
+        }
+
+        // Points for moves
+        std::vector<U64> scores(list.size());
+        for (int i = 0; i < list.size(); ++i) {
+            scores[i] = get_move_score(list.moves[i], tt_move, ply, b, previous_move);
+        }
+
+        moves::Move best_move = 0;
+        int best_score = -MATE_VALUE - 1;
+
+        // main loop
+        for (int i = 0; i < list.size(); ++i) {
+            for (int j = i + 1; j < list.size(); ++j) {
+                if (scores[j] > scores[i]) {
+                    std::swap(scores[i], scores[j]);
+                    std::swap(list.moves[i], list.moves[j]);
+                }
+            }
+            const auto m = list.moves[i];
+            int score = 0;
+
+            b.make_move(m);
+
+            // --- Principle Variation Search ---
+            if (i == 0) {
+                // First move with full window
+                score = -negamax(b, depth - 1, ply + 1, -beta, -alpha, m);
+            }else{
+                // Other moves on null window
+
+                // --- LATE MOVE REDUCTION ---
+                if (depth >= 3 && i >= 4 && !b.is_in_check()) {
+                    const auto flag = moves::get_flag(m);
+                    // Only reduce quiet moves (not captures, not promotions, not killers)
+                    if (flag != moves::CAPTURE && flag != moves::EN_PASSANT && flag < moves::PROMOTION_KNIGHT &&
+                        m != killer_moves[ply][0] && m != killer_moves[ply][1]) {
+
+                        const int reduction = (i > 12) ? 2 : 1; // Reduce more for very late moves
+                        // Search with reduced depth just to see if this move is bad, null window (-alpha-1, -alpha)
+                        score = -negamax(b, depth - 1 - reduction, ply + 1, -alpha - 1, -alpha, m);
+                    }else {
+                        // Without depth reduction, but still null window from PVS
+                        score = -negamax(b, depth - 1, ply + 1, -alpha - 1, -alpha, m);
+                    }
+                }else {
+                    // Move not qualified for reduction, but still null window from PVS
+                    score = -negamax(b, depth - 1, ply + 1, -alpha - 1, -alpha, m);
+                }
+            }
+
+            // Full Search required
+            // score > alpha means this move can be better than the first one
+            // if score >= beta, opponent won't allow us to play this move, full search not needed
+            if (score > alpha && score < beta) {
+                score = -negamax(b, depth - 1, ply + 1, -beta, -alpha, m);
+            }
+
+            b.unmake_move(m);
+
+            if (score > best_score) {
+                best_score = score;
+                best_move = m;
+            }
+
+            if (score >= beta) {
+                if (const auto f = moves::get_flag(m); f != moves::CAPTURE && f != moves::EN_PASSANT) {
+                    killer_moves[ply][1] = killer_moves[ply][0];
+                    killer_moves[ply][0] = m;
+
+                    history[b.color_to_move][moves::get_from(m)][moves::get_to(m)] += depth * depth;
+
+                    if (previous_move != 0) {
+                        counter_moves[moves::get_from(previous_move)][moves::get_to(previous_move)] = m;
+                    }
+                }
+
+                tt::table.store(b.hash(), depth, score_to_tt(beta, ply), HashFlag::BETA, m, global_age);
+                return beta;
+            }
+            if (score > alpha) {
+                alpha = score;
+            }
+        }
+
+        HashFlag flag;
+        if (best_score <= old_alpha) flag = HashFlag::ALPHA;
+        else if (best_score >= beta) flag = HashFlag::BETA;
+        else flag = HashFlag::EXACT;
+
+        tt::table.store(b.hash(), depth, score_to_tt(best_score, ply), flag, best_move, global_age);
+
+        return best_score;
+    }
+
+    std::string get_pv_line(Board& b, const int depth) {
+        std::string pv_str;
+        std::vector<moves::Move> moves_made;
+
+        for (int i = 0; i < depth; i++) {
+            const TTEntry* entry = tt::table.get(b.hash());
+            if (entry == nullptr || entry->best_move == 0) break;
+            pv_str += moves::to_string(entry->best_move) + " ";
+            b.make_move(entry->best_move);
+            moves_made.push_back(entry->best_move);
+        }
+
+        for (int i = moves_made.size() - 1; i >= 0; --i) {
+            b.unmake_move(moves_made[i]);
+        }
+
+        return pv_str;
+    }
+
+    moves::Move find_best_move(Board &b, const int max_depth, const int max_time_ms, [[maybe_unused]] const moves::Move last_move) {
+        search::nodes = 0;
+        search::stop_search = false;
+        time_limit_ms = max_time_ms;
+        start_time = std::chrono::steady_clock::now();
+        ++global_age;
+
+        moves::Move best_move_so_far = 0;
+        int last_score = 0;
+        int alpha = -MATE_VALUE;
+        int beta = MATE_VALUE;
+        int delta = 50;
+
+        // Use Iterative Deepening
+        for (int depth = 1; depth <= max_depth; ++depth) {
+            search::max_seldepth = 0;
+            // --- ASPIRATION WINDOW LOGIC ---
+            if (depth >= 5) {
+                alpha = last_score - delta;
+                beta = last_score + delta;
+            }
+
+            while (true) {
+                const int score = negamax(b, depth, 0, alpha, beta);
+                if (search::stop_search) break;
+
+                if (score <= alpha) {
+                    // fail-low: The position is worse than we thought.
+                    alpha = std::max(-MATE_VALUE, alpha - delta);
+
+                    if (alpha <= -MATE_THRESHOLD) {
+                        alpha = -MATE_VALUE;
+                        if (score <= -MATE_VALUE) break;
+                    }
+                    delta += delta / 2;
+                }else if (score >= beta) {
+                    // fail-high: The position is better than we thought.
+                    beta = std::min(MATE_VALUE, beta + delta);
+
+                    if (beta > MATE_THRESHOLD) {
+                        beta = MATE_VALUE;
+                        if (score >= MATE_VALUE) break;
+                    }
+                    delta += delta / 2;
+                }else {
+                    last_score = score;
+                    delta = 50;
+                    break;
+                }
+                // If the window becomes too large, just do a full search
+                if (delta > 2500) {
+                    alpha = -MATE_VALUE;
+                    beta = MATE_VALUE;
+                }
+            }
+
+            if (search::stop_search) break;
+            if (search::max_seldepth < depth) search::max_seldepth = depth;
+
+            // In UCI style
+            if (config::verbose) {
+                auto end_time = std::chrono::steady_clock::now();
+                const auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
+                const U64 nps = diff > 0 ? (search::nodes * 1000) / diff : search::nodes;
+                std::string pv = get_pv_line(b, depth);
+
+                std::cout << "info depth " << depth << " "
+                    << " seldepth " << search::max_seldepth << " ";
+
+                // Convert score to "moves to mate"
+                if (std::abs(last_score) > MATE_THRESHOLD) {
+                    const int mate_in_moves = (MATE_VALUE - std::abs(last_score) + 1) / 2;
+                    std::cout << "score mate " << (last_score > 0 ? mate_in_moves : -mate_in_moves);
+                } else {
+                    // Normal score in centipawns
+                    std::cout << "score cp " << last_score;
+                }
+
+                std::cout << " nodes " << search::nodes
+                    << " nps " << nps
+                    << " time " << diff
+                    << " pv " << pv << std::endl;
+            }
+
+            if (const TTEntry* entry = tt::table.get(b.hash()); entry != nullptr) {
+                best_move_so_far = entry->best_move;
+            }
+        }
+        if (best_move_so_far == 0) {
+            moves::MoveList list;
+            moves::generate_legal_moves(b, list);
+            return list.moves[0];
+        }
+        return best_move_so_far;
+    }
+}
