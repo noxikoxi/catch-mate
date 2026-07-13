@@ -17,7 +17,7 @@ int main() {
         config::transposition_table_size = value;
         tt::table.resize(value);
     };
-    UCIHandler uci(config::name, config::author, negamax::find_best_move, minimax_reset, hash_option);
+    UCIHandler uci(config::name, config::author, negamax::find_best_move, minimax_reset, hash_option, /*supports_depth=*/true);
     uci.loop();
     return 0;
 }

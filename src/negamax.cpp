@@ -354,8 +354,12 @@ namespace negamax {
         int beta = MATE_VALUE;
         int delta = 50;
 
+        // Cap the requested depth: ply indexes fixed-size tables (e.g.
+        // killer_moves[MAX_PLY]), so searching beyond MAX_PLY is out of bounds.
+        const int effective_max_depth = std::min(max_depth, MAX_PLY - 1);
+
         // Use Iterative Deepening
-        for (int depth = 1; depth <= max_depth; ++depth) {
+        for (int depth = 1; depth <= effective_max_depth; ++depth) {
             search::max_seldepth = 0;
             // --- ASPIRATION WINDOW LOGIC ---
             if (depth >= 5) {
