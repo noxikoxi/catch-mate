@@ -178,13 +178,14 @@ namespace negamax {
         }
 
         const int old_alpha = alpha;
-        const TTEntry* entry = tt::table.get(b.hash());
-        if (entry != nullptr && entry->depth >= depth) {
-            const int tt_score = score_from_tt(entry->score, ply);
+        TTEntry tt_entry;
+        const bool tt_hit = tt::table.probe(b.hash(), tt_entry);
+        if (tt_hit && tt_entry.depth >= depth) {
+            const int tt_score = score_from_tt(tt_entry.score, ply);
 
-            if (entry->flag == HashFlag::EXACT) {return tt_score;}
-            if (entry->flag == HashFlag::ALPHA && tt_score <= alpha) {return alpha;}
-            if (entry->flag == HashFlag::BETA && tt_score >= beta) {return beta;}
+            if (tt_entry.flag == HashFlag::EXACT) {return tt_score;}
+            if (tt_entry.flag == HashFlag::ALPHA && tt_score <= alpha) {return alpha;}
+            if (tt_entry.flag == HashFlag::BETA && tt_score >= beta) {return beta;}
         }
 
         // --- REVERSE FUTILITY PRUNING (Static Null Move Pruning) ---
@@ -220,7 +221,7 @@ namespace negamax {
             return quiescence(b, alpha, beta, ply+1, worker);
         }
 
-        const moves::Move tt_move = (entry != nullptr) ? entry->best_move : 0;
+        const moves::Move tt_move = tt_hit ? tt_entry.best_move : 0;
         moves::MoveList list;
         moves::generate_legal_moves(b, list);
 
@@ -329,11 +330,11 @@ namespace negamax {
         std::vector<moves::Move> moves_made;
 
         for (int i = 0; i < depth; i++) {
-            const TTEntry* entry = tt::table.get(b.hash());
-            if (entry == nullptr || entry->best_move == 0) break;
-            pv_str += moves::to_string(entry->best_move) + " ";
-            b.make_move(entry->best_move);
-            moves_made.push_back(entry->best_move);
+            TTEntry pv_entry;
+            if (!tt::table.probe(b.hash(), pv_entry) || pv_entry.best_move == 0) break;
+            pv_str += moves::to_string(pv_entry.best_move) + " ";
+            b.make_move(pv_entry.best_move);
+            moves_made.push_back(pv_entry.best_move);
         }
 
         for (int i = moves_made.size() - 1; i >= 0; --i) {
@@ -437,8 +438,9 @@ namespace negamax {
                     << " pv " << pv << std::endl;
             }
 
-            if (const TTEntry* entry = tt::table.get(b.hash()); entry != nullptr) {
-                best_move_so_far = entry->best_move;
+            TTEntry root_entry;
+            if (tt::table.probe(b.hash(), root_entry)) {
+                best_move_so_far = root_entry.best_move;
             }
         }
         if (best_move_so_far == 0) {
