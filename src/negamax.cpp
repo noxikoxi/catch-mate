@@ -1,12 +1,15 @@
 #include <iostream>
 #include <chrono>
 #include <cstring>
+#include <thread>
+#include <vector>
 #include "evaluation.h"
 #include "moves.h"
 #include "transposition_table.h"
 #include "config.h"
 #include "negamax.h"
 #include "search_worker.h"
+#include "smp.h"
 
 #include "search_common.h"
 
@@ -17,16 +20,11 @@ namespace negamax {
     std::chrono::steady_clock::time_point start_time;
     long time_limit_ms = 2000;
 
-    // Single-threaded owner of all search state. Step 3 (Lazy SMP) replaces
-    // this with a pool of per-thread Workers; every search routine already
-    // takes a Worker&, so no call-site changes are needed there.
-    static Worker main_worker;
-
     uint8_t global_age = 0;
 
 
     void clear_history() {
-        main_worker.clear_history_tables();
+        smp::clear_history();
     }
 
     inline int score_to_tt(const int score, const int ply) {
@@ -344,24 +342,17 @@ namespace negamax {
         return pv_str;
     }
 
-    moves::Move find_best_move(Board &b, const int max_depth, const int max_time_ms, [[maybe_unused]] const moves::Move last_move) {
-        Worker& worker = main_worker;
-        worker.clear_search_stats();
-        search::nodes = 0;
-        search::stop_search = false;
-        time_limit_ms = max_time_ms;
-        start_time = std::chrono::steady_clock::now();
-        ++global_age;
-
+    // Iterative-deepening driver shared by the master and Lazy SMP helpers.
+    // The master (is_master) owns UCI info output and the legacy search::
+    // mirrors; helpers search silently on their own Board copy and contribute
+    // via the shared transposition table. base_delta jitters the aspiration
+    // window per thread so helpers explore a slightly different tree.
+    moves::Move iterative_deepening(Board& b, Worker& worker, const int effective_max_depth, const bool is_master, int base_delta) {
         moves::Move best_move_so_far = 0;
         int last_score = 0;
         int alpha = -MATE_VALUE;
         int beta = MATE_VALUE;
-        int delta = 50;
-
-        // Cap the requested depth: ply indexes fixed-size tables (e.g.
-        // killer_moves[MAX_PLY]), so searching beyond MAX_PLY is out of bounds.
-        const int effective_max_depth = std::min(max_depth, MAX_PLY - 1);
+        int delta = base_delta;
 
         // Use Iterative Deepening
         for (int depth = 1; depth <= effective_max_depth; ++depth) {
@@ -396,7 +387,7 @@ namespace negamax {
                     delta += delta / 2;
                 }else {
                     last_score = score;
-                    delta = 50;
+                    delta = base_delta;
                     break;
                 }
                 // If the window becomes too large, just do a full search
@@ -408,34 +399,37 @@ namespace negamax {
 
             if (search::stop_search) break;
             if (worker.seldepth.load(std::memory_order_relaxed) < depth) worker.seldepth.store(depth, std::memory_order_relaxed);
-            // Mirror per-worker stats into the legacy globals consumed by UCI
-            // output and bench(); step 3 aggregates across all workers here.
-            search::nodes = worker.nodes.load(std::memory_order_relaxed);
-            search::max_seldepth = worker.seldepth.load(std::memory_order_relaxed);
 
-            // In UCI style
-            if (config::verbose) {
-                auto end_time = std::chrono::steady_clock::now();
-                const auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
-                const U64 nps = diff > 0 ? (search::nodes * 1000) / diff : search::nodes;
-                std::string pv = get_pv_line(b, depth);
+            if (is_master) {
+                // Mirror stats into the legacy globals consumed by UCI output
+                // and bench(); with helpers running this is the pool aggregate.
+                search::nodes = smp::total_nodes();
+                search::max_seldepth = smp::max_seldepth();
 
-                std::cout << "info depth " << depth << " "
-                    << " seldepth " << search::max_seldepth << " ";
+                // In UCI style
+                if (config::verbose) {
+                    auto end_time = std::chrono::steady_clock::now();
+                    const auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
+                    const U64 nps = diff > 0 ? (search::nodes * 1000) / diff : search::nodes;
+                    std::string pv = get_pv_line(b, depth);
 
-                // Convert score to "moves to mate"
-                if (std::abs(last_score) > MATE_THRESHOLD) {
-                    const int mate_in_moves = (MATE_VALUE - std::abs(last_score) + 1) / 2;
-                    std::cout << "score mate " << (last_score > 0 ? mate_in_moves : -mate_in_moves);
-                } else {
-                    // Normal score in centipawns
-                    std::cout << "score cp " << last_score;
+                    std::cout << "info depth " << depth << " "
+                        << " seldepth " << search::max_seldepth << " ";
+
+                    // Convert score to "moves to mate"
+                    if (std::abs(last_score) > MATE_THRESHOLD) {
+                        const int mate_in_moves = (MATE_VALUE - std::abs(last_score) + 1) / 2;
+                        std::cout << "score mate " << (last_score > 0 ? mate_in_moves : -mate_in_moves);
+                    } else {
+                        // Normal score in centipawns
+                        std::cout << "score cp " << last_score;
+                    }
+
+                    std::cout << " nodes " << search::nodes
+                        << " nps " << nps
+                        << " time " << diff
+                        << " pv " << pv << std::endl;
                 }
-
-                std::cout << " nodes " << search::nodes
-                    << " nps " << nps
-                    << " time " << diff
-                    << " pv " << pv << std::endl;
             }
 
             TTEntry root_entry;
@@ -443,14 +437,62 @@ namespace negamax {
                 best_move_so_far = root_entry.best_move;
             }
         }
+        return best_move_so_far;
+    }
+
+    // Joins helper threads on scope exit, even when the master unwinds.
+    struct JoinGuard {
+        std::vector<std::thread>& threads;
+        ~JoinGuard() { for (auto& t : threads) if (t.joinable()) t.join(); }
+    };
+
+    moves::Move find_best_move(Board &b, const int max_depth, const int max_time_ms, [[maybe_unused]] const moves::Move last_move) {
+        auto& workers = smp::pool();
+        const int num_threads = static_cast<int>(workers.size());
+        for (auto& w : workers) w->clear_search_stats();
+        search::nodes = 0;
+        search::max_seldepth = 0;
+        search::stop_search = false;
+        time_limit_ms = max_time_ms;
+        start_time = std::chrono::steady_clock::now();
+        ++global_age;
+
+        // Cap the requested depth: ply indexes fixed-size tables (e.g.
+        // killer_moves[MAX_PLY]), so searching beyond MAX_PLY is out of bounds.
+        const int effective_max_depth = std::min(max_depth, MAX_PLY - 1);
+
+        moves::Move best_move_so_far = 0;
+        if (num_threads == 1) {
+            best_move_so_far = iterative_deepening(b, *workers[0], effective_max_depth, true, 50);
+        } else {
+            // Snapshot one Board per helper BEFORE spawning: helpers must not
+            // copy `b` concurrently with the master mutating it (vector
+            // reallocation inside Board::history would race).
+            std::vector<Board> copies(num_threads - 1, b);
+            std::vector<std::thread> helpers;
+            helpers.reserve(num_threads - 1);
+            JoinGuard guard{helpers};
+            for (int i = 1; i < num_threads; ++i) {
+                helpers.emplace_back([&, i] {
+                    iterative_deepening(copies[i - 1], *workers[i], effective_max_depth, false, 50 + 25 * i);
+                });
+            }
+            best_move_so_far = iterative_deepening(b, *workers[0], effective_max_depth, true, 50);
+        }
+
+        // Final mirror so bench()/callers see the aggregate count.
+        search::nodes = smp::total_nodes();
+        search::max_seldepth = smp::max_seldepth();
+
+        if (best_move_so_far == 0) {
+            TTEntry root_entry;
+            if (tt::table.probe(b.hash(), root_entry)) best_move_so_far = root_entry.best_move;
+        }
         if (best_move_so_far == 0) {
             moves::MoveList list;
             moves::generate_legal_moves(b, list);
             return list.moves[0];
         }
-        // Final mirror so bench()/callers see the full count.
-        search::nodes = worker.nodes.load(std::memory_order_relaxed);
-        search::max_seldepth = worker.seldepth.load(std::memory_order_relaxed);
         return best_move_so_far;
     }
 }

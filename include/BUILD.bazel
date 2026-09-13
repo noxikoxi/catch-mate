@@ -7,6 +7,7 @@ cc_library(
         "evaluation.h",
         "negamax.h",
         "search_worker.h",
+        "smp.h",
         "transposition_table.h",
     ],
     includes = ["."],
