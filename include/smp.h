@@ -15,9 +15,12 @@ namespace smp {
     int thread_count();
 
     // Pool of per-thread Workers with stable addresses. Resized lazily to
-    // thread_count() on each call; must only be called when no search runs.
+    // thread_count() on each call; must only be called when no search runs
+    // (UCI never searches and resizes concurrently).
     std::vector<std::unique_ptr<negamax::Worker>>& pool();
 
+    // Clears history tables of all pooled workers. Only safe when no search
+    // is running; UCI enforces this via stop_and_join().
     void clear_history();
 
     // Aggregates across the pool; safe to call while helpers are searching.

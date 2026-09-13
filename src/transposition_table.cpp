@@ -1,3 +1,5 @@
+#include <cassert>
+
 #include "transposition_table.h"
 #include "config.h"
 
@@ -6,6 +8,8 @@ namespace tt {
 }
 
 U64 TranspositionTable::pack_data(const int depth, const HashFlag flag, const moves::Move best_move, const uint8_t age) {
+    assert(depth >= 0 && depth <= 0xffff && "TT depth exceeds 16-bit packing");
+    assert(static_cast<uint32_t>(flag) <= 0xff && "TT flag exceeds 8-bit packing");
     return (static_cast<U64>(best_move) & 0xffffffffULL)
         | ((static_cast<U64>(depth) & 0xffffULL) << 32)
         | ((static_cast<U64>(flag) & 0xffULL) << 48)

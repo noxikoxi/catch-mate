@@ -25,6 +25,9 @@ namespace negamax {
         std::atomic<int> seldepth{0};
         int thread_id = 0;
 
+        // Resets history-like tables for a new game. Killer moves are
+        // intentionally left sticky (matches pre-SMP behavior).
+        // Only safe when no search is running on this Worker.
         void clear_history_tables() {
             std::memset(history, 0, sizeof(history));
             std::memset(counter_moves, 0, sizeof(counter_moves));

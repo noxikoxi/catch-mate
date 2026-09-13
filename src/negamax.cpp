@@ -1,4 +1,5 @@
 #include <iostream>
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -13,9 +14,6 @@
 
 #include "search_common.h"
 
-constexpr int MATE_VALUE = 30000;
-constexpr int MATE_THRESHOLD = 29000;
-
 namespace negamax {
     std::chrono::steady_clock::time_point start_time;
     long time_limit_ms = 2000;
@@ -27,13 +25,13 @@ namespace negamax {
         smp::clear_history();
     }
 
-    inline int score_to_tt(const int score, const int ply) {
+    int score_to_tt(const int score, const int ply) {
         if (score > MATE_THRESHOLD)  return score + ply;
         if (score < -MATE_THRESHOLD) return score - ply;
         return score;
     }
 
-    inline int score_from_tt(const int score, const int ply) {
+    int score_from_tt(const int score, const int ply) {
         if (score > MATE_THRESHOLD)  return score - ply;
         if (score < -MATE_THRESHOLD) return score + ply;
         return score;
@@ -440,11 +438,13 @@ namespace negamax {
         return best_move_so_far;
     }
 
-    // Joins helper threads on scope exit, even when the master unwinds.
-    struct JoinGuard {
-        std::vector<std::thread>& threads;
-        ~JoinGuard() { for (auto& t : threads) if (t.joinable()) t.join(); }
-    };
+    namespace {
+        // Joins helper threads on scope exit, even when the master unwinds.
+        struct JoinGuard {
+            std::vector<std::thread>& threads;
+            ~JoinGuard() { for (auto& t : threads) if (t.joinable()) t.join(); }
+        };
+    }
 
     moves::Move find_best_move(Board &b, const int max_depth, const int max_time_ms, [[maybe_unused]] const moves::Move last_move) {
         auto& workers = smp::pool();
@@ -474,7 +474,13 @@ namespace negamax {
             JoinGuard guard{helpers};
             for (int i = 1; i < num_threads; ++i) {
                 helpers.emplace_back([&, i] {
-                    iterative_deepening(copies[i - 1], *workers[i], effective_max_depth, false, 50 + 25 * i);
+                    // A failing helper must fail the search, not terminate
+                    // the process (e.g. bad_alloc from per-node vectors).
+                    try {
+                        iterative_deepening(copies[i - 1], *workers[i], effective_max_depth, false, 50 + 25 * i);
+                    } catch (...) {
+                        search::stop_search = true;
+                    }
                 });
             }
             best_move_so_far = iterative_deepening(b, *workers[0], effective_max_depth, true, 50);
@@ -491,6 +497,7 @@ namespace negamax {
         if (best_move_so_far == 0) {
             moves::MoveList list;
             moves::generate_legal_moves(b, list);
+            if (list.size() == 0) return 0; // Terminal at root: no legal moves.
             return list.moves[0];
         }
         return best_move_so_far;

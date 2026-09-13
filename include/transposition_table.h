@@ -49,8 +49,13 @@ public:
     TranspositionTable(const TranspositionTable&) = delete;
     TranspositionTable& operator=(const TranspositionTable&) = delete;
 
+    // Empties the table: call only when no search is running; UCI enforces
+    // this via stop_and_join(). Concurrent probe/store during clear are
+    // checksum-safe but may observe cleared slots.
     void clear() const;
     void store(U64 key, int depth, int score, HashFlag flag, moves::Move best_move, uint8_t age) const;
+    // Frees and reallocates storage: call only when no search is running;
+    // UCI enforces this via stop_and_join().
     void resize(size_t mb_size);
 
     // Returns true and fills `out` on a validated hit, false on miss or when

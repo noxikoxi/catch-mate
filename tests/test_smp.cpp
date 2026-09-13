@@ -1,9 +1,11 @@
 #include <atomic>
+#include <cstring>
 #include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include "board.h"
+#include "config.h"
 #include "engine_init.h"
 #include "evaluation.h"
 #include "moves.h"
@@ -97,8 +99,7 @@ TEST_F(SmpTest, ThreadsOneVsFourFindSameMate) {
     EXPECT_EQ(best_multi, best_single);
 }
 
-TEST_F(SmpTest, HelperThreadsContributeNodes) {
-    board.load_fen_position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR b KQkq - 0 1");
+TEST_F(SmpTest, HelperThreadsContributeNodes) {    board.load_fen_position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR b KQkq - 0 1");
 
     smp::set_thread_count(1);
     negamax::find_best_move(board, 5);
@@ -111,4 +112,67 @@ TEST_F(SmpTest, HelperThreadsContributeNodes) {
     negamax::find_best_move(board, 5);
     const U64 multi_nodes = smp::total_nodes();
     EXPECT_GE(multi_nodes, single_nodes);
+}
+
+TEST_F(SmpTest, SingleThreadSearchIsDeterministic) {
+    board.load_fen_position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR b KQkq - 0 1");
+    smp::set_thread_count(1);
+
+    // Killer moves are intentionally sticky across searches, so reset them
+    // explicitly: determinism holds from identical full state.
+    auto reset_state = [] {
+        tt::table.clear();
+        negamax::clear_history();
+        auto& workers = smp::pool();
+        std::memset(workers[0]->killer_moves, 0, sizeof(workers[0]->killer_moves));
+    };
+
+    reset_state();
+    const moves::Move first_best = negamax::find_best_move(board, 4);
+    const U64 first_nodes = smp::total_nodes();
+
+    reset_state();
+    const moves::Move second_best = negamax::find_best_move(board, 4);
+    const U64 second_nodes = smp::total_nodes();
+
+    EXPECT_EQ(first_best, second_best);
+    EXPECT_EQ(first_nodes, second_nodes);
+    EXPECT_GT(first_nodes, 0u);
+}
+
+TEST_F(SmpTest, MateScoreTTRoundtripPreservesDistance) {
+    for (int ply = 0; ply <= 10; ++ply) {
+        // Same-ply roundtrip must be exact, both sides.
+        EXPECT_EQ(negamax::score_from_tt(negamax::score_to_tt(negamax::MATE_VALUE - 5, ply), ply),
+                  negamax::MATE_VALUE - 5);
+        EXPECT_EQ(negamax::score_from_tt(negamax::score_to_tt(-negamax::MATE_VALUE + 5, ply), ply),
+                  -negamax::MATE_VALUE + 5);
+        // Non-mate scores pass through untouched.
+        EXPECT_EQ(negamax::score_to_tt(100, ply), 100);
+        EXPECT_EQ(negamax::score_from_tt(100, ply), 100);
+    }
+    // Mate found 2 plies from root, probed 3 plies later: distance preserved.
+    const int stored = negamax::score_to_tt(negamax::MATE_VALUE - 5, 2);
+    EXPECT_EQ(negamax::score_from_tt(stored, 5), negamax::MATE_VALUE - 8);
+
+    // End to end through the table: what helpers share must survive intact.
+    tt::table.store(777, 4, stored, HashFlag::EXACT, 0x4242, 9);
+    TTEntry out;
+    ASSERT_TRUE(tt::table.probe(777, out));
+    EXPECT_EQ(negamax::score_from_tt(out.score, 2), negamax::MATE_VALUE - 5);
+}
+
+TEST_F(SmpTest, ResizeClearAndThreadsBetweenSearches) {
+    tt::table.resize(128);
+    tt::table.clear();
+    smp::set_thread_count(4);
+    negamax::clear_history();
+
+    board.reset_position();
+    const moves::Move best = negamax::find_best_move(board, 2);
+    EXPECT_NE(best, 0);
+
+    // Restore defaults for subsequent tests / callers.
+    tt::table.resize(config::transposition_table_size);
+    smp::set_thread_count(1);
 }
