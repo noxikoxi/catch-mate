@@ -6,6 +6,7 @@
 #include "transposition_table.h"
 #include "config.h"
 #include "negamax.h"
+#include "search_worker.h"
 
 #include "search_common.h"
 
@@ -15,16 +16,17 @@ constexpr int MATE_THRESHOLD = 29000;
 namespace negamax {
     std::chrono::steady_clock::time_point start_time;
     long time_limit_ms = 2000;
-    moves::Move killer_moves[MAX_PLY][2];
-    moves::Move counter_moves[64][64];
-    U64 history[2][64][64]; // color, from, to
+
+    // Single-threaded owner of all search state. Step 3 (Lazy SMP) replaces
+    // this with a pool of per-thread Workers; every search routine already
+    // takes a Worker&, so no call-site changes are needed there.
+    static Worker main_worker;
 
     uint8_t global_age = 0;
 
 
     void clear_history() {
-        std::memset(history, 0, sizeof(history));
-        std::memset(counter_moves, 0, sizeof(counter_moves));
+        main_worker.clear_history_tables();
     }
 
     inline int score_to_tt(const int score, const int ply) {
@@ -39,8 +41,8 @@ namespace negamax {
         return score;
     }
 
-    void check_time(const int nodes_check=config::CHECK_TIME_AFTER_NODES) {
-        if ((search::nodes & nodes_check) == 0) {
+    void check_time(const Worker& worker, const int nodes_check=config::CHECK_TIME_AFTER_NODES) {
+        if ((worker.nodes.load(std::memory_order_relaxed) & nodes_check) == 0) {
             const auto current_time = std::chrono::steady_clock::now();
             const auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(current_time - start_time).count();
             if (diff >= time_limit_ms) {
@@ -57,7 +59,7 @@ namespace negamax {
     // Countermoves: 8,000
     // History Moves:  0 - 7,999
     // Losing Trades: 0 - 100
-    U64 get_move_score(const moves::Move move, const moves::Move tt_move, const int ply, const Board& b, const moves::Move previous_move) {
+    U64 get_move_score(const moves::Move move, const moves::Move tt_move, const int ply, const Board& b, const moves::Move previous_move, const Worker& worker) {
         if (move == tt_move) return 100000;
 
         const auto flag = moves::get_flag(move);
@@ -78,17 +80,17 @@ namespace negamax {
             return 10000 + trade_gain;
         }
         // Killer moves
-        if (move == killer_moves[ply][0]) return 9500;
-        if (move == killer_moves[ply][1]) return 9000;
+        if (move == worker.killer_moves[ply][0]) return 9500;
+        if (move == worker.killer_moves[ply][1]) return 9000;
 
         if (previous_move != 0) {
-            if (move == counter_moves[moves::get_from(previous_move)][moves::get_to(previous_move)]) {
+            if (move == worker.counter_moves[moves::get_from(previous_move)][moves::get_to(previous_move)]) {
                 return 8000;
             }
         }
 
         // Quiet moves from history
-        U64 hist_score = history[b.color_to_move][from][to];
+        U64 hist_score = worker.history[b.color_to_move][from][to];
         if (hist_score > 7899) hist_score = 7899;
 
         return 100 + hist_score;
@@ -116,12 +118,12 @@ namespace negamax {
         return 1000 + (CAPTURES_VALUES[victim] * 10) - CAPTURES_VALUES[attacker];
     }
 
-    int quiescence(Board &b, int alpha, const int beta, const int ply) {
-        check_time(config::CHECK_TIME_AFTER_NODES / 2);
+    int quiescence(Board &b, int alpha, const int beta, const int ply, Worker& worker) {
+        check_time(worker, config::CHECK_TIME_AFTER_NODES / 2);
         if (search::stop_search) return alpha;
-        ++search::nodes;
-        if (ply > search::max_seldepth) search::max_seldepth = ply;
-        const int eval = evaluate_board(b);
+        worker.nodes.fetch_add(1, std::memory_order_relaxed);
+        if (ply > worker.seldepth.load(std::memory_order_relaxed)) worker.seldepth.store(ply, std::memory_order_relaxed);
+        const int eval = evaluate_board(b, worker.pawn_table);
 
         // beta cutoff
         if (eval >= beta) { return beta;}
@@ -155,7 +157,7 @@ namespace negamax {
                 continue;
             }
 
-            const int score = -quiescence(b, -beta, -alpha, ply+1);
+            const int score = -quiescence(b, -beta, -alpha, ply+1, worker);
             b.unmake_move(m);
 
             if (score >= beta) { return beta;}
@@ -165,10 +167,10 @@ namespace negamax {
         return alpha;
     }
 
-    int negamax(Board &b, const int depth, const int ply, int alpha, const int beta, const moves::Move previous_move=0) {
-        check_time();
+    int negamax(Board &b, const int depth, const int ply, int alpha, const int beta, Worker& worker, const moves::Move previous_move=0) {
+        check_time(worker);
         if (search::stop_search) return alpha;
-        ++search::nodes;
+        worker.nodes.fetch_add(1, std::memory_order_relaxed);
 
         // Draw
         if (ply > 0 && (b.is_repetition() || b.is_fifty_moves())) {
@@ -189,7 +191,7 @@ namespace negamax {
         // Should work only on low depth
         if (depth <= 3 && !b.is_in_check() && std::abs(beta) < MATE_THRESHOLD) {
             const int margin = config::RFP_MARGIN_BASE * depth; // Error margin, depending on depth
-            if (evaluate_board(b) - margin >= beta) {
+            if (evaluate_board(b, worker.pawn_table) - margin >= beta) {
                 return beta; // Cutoff: Position is so good, that probably we will win every move
             }
         }
@@ -204,7 +206,7 @@ namespace negamax {
             if ((pieces ^ (pawns | king)) != 0) {
                 b.make_null_move();
                 // Standard reduction in depth r=2
-                const int score = -negamax(b, depth - 3, ply + 1, -beta, -beta+1);
+                const int score = -negamax(b, depth - 3, ply + 1, -beta, -beta+1, worker);
                 b.unmake_null_move();
 
                 if (score >= beta) {
@@ -215,7 +217,7 @@ namespace negamax {
         }
 
         if (depth <= 0) {
-            return quiescence(b, alpha, beta, ply+1);
+            return quiescence(b, alpha, beta, ply+1, worker);
         }
 
         const moves::Move tt_move = (entry != nullptr) ? entry->best_move : 0;
@@ -232,7 +234,7 @@ namespace negamax {
         // Points for moves
         std::vector<U64> scores(list.size());
         for (int i = 0; i < list.size(); ++i) {
-            scores[i] = get_move_score(list.moves[i], tt_move, ply, b, previous_move);
+            scores[i] = get_move_score(list.moves[i], tt_move, ply, b, previous_move, worker);
         }
 
         moves::Move best_move = 0;
@@ -254,7 +256,7 @@ namespace negamax {
             // --- Principle Variation Search ---
             if (i == 0) {
                 // First move with full window
-                score = -negamax(b, depth - 1, ply + 1, -beta, -alpha, m);
+                score = -negamax(b, depth - 1, ply + 1, -beta, -alpha, worker, m);
             }else{
                 // Other moves on null window
 
@@ -263,18 +265,18 @@ namespace negamax {
                     const auto flag = moves::get_flag(m);
                     // Only reduce quiet moves (not captures, not promotions, not killers)
                     if (flag != moves::CAPTURE && flag != moves::EN_PASSANT && flag < moves::PROMOTION_KNIGHT &&
-                        m != killer_moves[ply][0] && m != killer_moves[ply][1]) {
+                        m != worker.killer_moves[ply][0] && m != worker.killer_moves[ply][1]) {
 
                         const int reduction = (i > 12) ? 2 : 1; // Reduce more for very late moves
                         // Search with reduced depth just to see if this move is bad, null window (-alpha-1, -alpha)
-                        score = -negamax(b, depth - 1 - reduction, ply + 1, -alpha - 1, -alpha, m);
+                        score = -negamax(b, depth - 1 - reduction, ply + 1, -alpha - 1, -alpha, worker, m);
                     }else {
                         // Without depth reduction, but still null window from PVS
-                        score = -negamax(b, depth - 1, ply + 1, -alpha - 1, -alpha, m);
+                        score = -negamax(b, depth - 1, ply + 1, -alpha - 1, -alpha, worker, m);
                     }
                 }else {
                     // Move not qualified for reduction, but still null window from PVS
-                    score = -negamax(b, depth - 1, ply + 1, -alpha - 1, -alpha, m);
+                    score = -negamax(b, depth - 1, ply + 1, -alpha - 1, -alpha, worker, m);
                 }
             }
 
@@ -282,7 +284,7 @@ namespace negamax {
             // score > alpha means this move can be better than the first one
             // if score >= beta, opponent won't allow us to play this move, full search not needed
             if (score > alpha && score < beta) {
-                score = -negamax(b, depth - 1, ply + 1, -beta, -alpha, m);
+                score = -negamax(b, depth - 1, ply + 1, -beta, -alpha, worker, m);
             }
 
             b.unmake_move(m);
@@ -294,13 +296,13 @@ namespace negamax {
 
             if (score >= beta) {
                 if (const auto f = moves::get_flag(m); f != moves::CAPTURE && f != moves::EN_PASSANT) {
-                    killer_moves[ply][1] = killer_moves[ply][0];
-                    killer_moves[ply][0] = m;
+                    worker.killer_moves[ply][1] = worker.killer_moves[ply][0];
+                    worker.killer_moves[ply][0] = m;
 
-                    history[b.color_to_move][moves::get_from(m)][moves::get_to(m)] += depth * depth;
+                    worker.history[b.color_to_move][moves::get_from(m)][moves::get_to(m)] += depth * depth;
 
                     if (previous_move != 0) {
-                        counter_moves[moves::get_from(previous_move)][moves::get_to(previous_move)] = m;
+                        worker.counter_moves[moves::get_from(previous_move)][moves::get_to(previous_move)] = m;
                     }
                 }
 
@@ -342,6 +344,8 @@ namespace negamax {
     }
 
     moves::Move find_best_move(Board &b, const int max_depth, const int max_time_ms, [[maybe_unused]] const moves::Move last_move) {
+        Worker& worker = main_worker;
+        worker.clear_search_stats();
         search::nodes = 0;
         search::stop_search = false;
         time_limit_ms = max_time_ms;
@@ -360,7 +364,7 @@ namespace negamax {
 
         // Use Iterative Deepening
         for (int depth = 1; depth <= effective_max_depth; ++depth) {
-            search::max_seldepth = 0;
+            worker.seldepth.store(0, std::memory_order_relaxed);
             // --- ASPIRATION WINDOW LOGIC ---
             if (depth >= 5) {
                 alpha = last_score - delta;
@@ -368,7 +372,7 @@ namespace negamax {
             }
 
             while (true) {
-                const int score = negamax(b, depth, 0, alpha, beta);
+                const int score = negamax(b, depth, 0, alpha, beta, worker);
                 if (search::stop_search) break;
 
                 if (score <= alpha) {
@@ -402,7 +406,11 @@ namespace negamax {
             }
 
             if (search::stop_search) break;
-            if (search::max_seldepth < depth) search::max_seldepth = depth;
+            if (worker.seldepth.load(std::memory_order_relaxed) < depth) worker.seldepth.store(depth, std::memory_order_relaxed);
+            // Mirror per-worker stats into the legacy globals consumed by UCI
+            // output and bench(); step 3 aggregates across all workers here.
+            search::nodes = worker.nodes.load(std::memory_order_relaxed);
+            search::max_seldepth = worker.seldepth.load(std::memory_order_relaxed);
 
             // In UCI style
             if (config::verbose) {
@@ -438,6 +446,9 @@ namespace negamax {
             moves::generate_legal_moves(b, list);
             return list.moves[0];
         }
+        // Final mirror so bench()/callers see the full count.
+        search::nodes = worker.nodes.load(std::memory_order_relaxed);
+        search::max_seldepth = worker.seldepth.load(std::memory_order_relaxed);
         return best_move_so_far;
     }
 }

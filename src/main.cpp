@@ -11,7 +11,6 @@ int main() {
     auto minimax_reset = [] {
         tt::table.clear();
         negamax::clear_history();
-        clear_pawn_cache();
     };
     auto hash_option = [](const int value) {
         config::transposition_table_size = value;
