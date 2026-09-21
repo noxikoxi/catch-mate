@@ -8,3 +8,12 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+cc_test(
+    name = "smp",
+    srcs = ["test_smp.cpp"],
+    deps = [
+        "//src:engine_lib",
+        "@googletest//:gtest_main",
+    ],
+)

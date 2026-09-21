@@ -21,15 +21,13 @@ struct PawnEntry {
     int eg_score;
 };
 
-static PawnEntry pawn_hash_table[config::PAWN_HASH_TABLE_SIZE] = {};
-
-inline void clear_pawn_cache() {
-    std::memset(pawn_hash_table, 0, sizeof(pawn_hash_table));
+inline void clear_pawn_table(PawnEntry* table) {
+    std::memset(table, 0, sizeof(PawnEntry) * config::PAWN_HASH_TABLE_SIZE);
 }
 
 void precompute_evaluation_masks();
 
-int evaluate_board(const Board &b);
+int evaluate_board(const Board &b, PawnEntry* pawn_table);
 // Static Exchange Evaluation
 int see(const Board &b, moves::Move m);
 

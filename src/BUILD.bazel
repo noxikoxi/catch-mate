@@ -7,6 +7,7 @@ cc_library(
     srcs = [
         "evaluation.cpp",
         "negamax.cpp",
+        "smp.cpp",
         "transposition_table.cpp",
     ],
     deps = [

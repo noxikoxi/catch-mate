@@ -499,13 +499,13 @@ ScorePair evaluate_pawns(const Board& b) {
     return {mg, eg};
 }
 
-ScorePair get_pawn_score(const Board& b) {
+ScorePair get_pawn_score(const Board& b, PawnEntry* pawn_table) {
     const U64 key = b.pawns_hash();
     const auto idx = key & PHT_MASK;
 
-    if (pawn_hash_table[idx].key == key) {
+    if (pawn_table[idx].key == key) {
         // Return from cache
-        return {pawn_hash_table[idx].mg_score, pawn_hash_table[idx].eg_score};
+        return {pawn_table[idx].mg_score, pawn_table[idx].eg_score};
     }
 
     // Not in cache, need calculations
@@ -516,9 +516,9 @@ ScorePair get_pawn_score(const Board& b) {
     const int total_eg = white.eg - black.eg;
 
     // Store in memory
-    pawn_hash_table[idx].key = key;
-    pawn_hash_table[idx].mg_score = total_mg;
-    pawn_hash_table[idx].eg_score = total_eg;
+    pawn_table[idx].key = key;
+    pawn_table[idx].mg_score = total_mg;
+    pawn_table[idx].eg_score = total_eg;
 
     return {total_mg, total_eg};
 }
@@ -644,7 +644,7 @@ int evaluate_king_safety(const Board& b) {
     return score;
 }
 
-int evaluate_board(const Board &b) {
+int evaluate_board(const Board &b, PawnEntry* pawn_table) {
     int mg=0, eg=0;
     const int phase = calculate_phase(b);
     for (int type = PAWN; type <= QUEEN; ++type) {
@@ -677,7 +677,7 @@ int evaluate_board(const Board &b) {
     add_all_mobility<BLACK>(b, mg, eg);
 
     // PAWNS and PAWNS STRUCTURE
-    const ScorePair pawn_score = get_pawn_score(b);
+    const ScorePair pawn_score = get_pawn_score(b, pawn_table);
     mg += pawn_score.mg;
     eg += pawn_score.eg;
 
