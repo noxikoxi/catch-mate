@@ -24,24 +24,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Bazel (Bazelisk)
-        uses: bazel-contrib/setup-bazelisk@v3
-
-      - name: Mount Bazel cache
-        uses: actions/cache@v4
+      - name: Setup SSH agent for submodule
+        uses: webfactory/ssh-agent@v0.9.0
         with:
-          path: ~/.cache/bazel
-          key: bazel-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'BUILD.bazel', '.bazelrc') }}
-          restore-keys: |
-            bazel-${{ runner.os }}-
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Checkout submodules
+        run: git submodule update --init --recursive
+
+      - name: Set up Bazel (Bazelisk)
+        uses: bazelbuild/setup-bazelisk@v3
 
       - name: Build Engine (Release)
-        run: bazel build --config=release //src:catch-mate
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            bazel build --config=release --repo_env=CC=/usr/bin/clang //src:chess_engine
+          else
+            bazel build --config=release //src:chess_engine
+          fi
 
       - name: Prepare Artifact
         run: |
           mkdir -p dist
-          cp -L bazel-bin/src/catch-mate dist/${{ matrix.artifact_name }}
+          cp -L bazel-bin/src/chess_engine dist/${{ matrix.artifact_name }}
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
