@@ -4,16 +4,16 @@
 #include <string>
 
 namespace config {
-    inline bool verbose = true;
-    inline bool debug = false;
+inline bool verbose = true;
+inline bool debug = false;
 
-    inline unsigned int transposition_table_size = 1024; // in MB
-    constexpr unsigned int PAWN_HASH_TABLE_SIZE = 32768; // 2^15
-    constexpr int RFP_MARGIN_BASE = 120;
-    constexpr int CHECK_TIME_AFTER_NODES = 2048;
+inline unsigned int transposition_table_size = 1024; // in MB
+constexpr unsigned int PAWN_HASH_TABLE_SIZE = 32768; // 2^15
+constexpr int RFP_MARGIN_BASE = 120;
+constexpr int CHECK_TIME_AFTER_NODES = 2048;
 
-    constexpr auto author = "Tomasz Cach";
-    constexpr auto name = "Chess Engine v1.0";
-}
+constexpr auto author = "Tomasz Cach";
+constexpr auto name = "CatchMate v1.1.0";
+} // namespace config
 
 #endif // CONFIG_H
