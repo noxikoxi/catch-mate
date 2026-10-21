@@ -1,5 +1,6 @@
 #include <iostream>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -15,8 +16,16 @@
 #include "search_common.h"
 
 namespace negamax {
+    // start_time feeds info time/nps; clock_start_ns drives the time limit and is
+    // reset on ponderhit from the UCI thread while workers read it.
     std::chrono::steady_clock::time_point start_time;
+    std::atomic<int64_t> clock_start_ns{0};
     long time_limit_ms = 2000;
+
+    int64_t now_ns() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
 
     uint8_t global_age = 0;
 
@@ -39,12 +48,16 @@ namespace negamax {
 
     void check_time(const Worker& worker, const int nodes_check=config::CHECK_TIME_AFTER_NODES) {
         if ((worker.nodes.load(std::memory_order_relaxed) & nodes_check) == 0) {
-            const auto current_time = std::chrono::steady_clock::now();
-            const auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(current_time - start_time).count();
-            if (diff >= time_limit_ms) {
+            if (search::pondering.load(std::memory_order_acquire)) return;
+            const int64_t elapsed_ms = (now_ns() - clock_start_ns.load(std::memory_order_relaxed)) / 1'000'000;
+            if (elapsed_ms >= time_limit_ms) {
                 search::stop_search = true;
             }
         }
+    }
+
+    void on_ponderhit() {
+        clock_start_ns.store(now_ns(), std::memory_order_relaxed);
     }
 
     // Moves Ordering
@@ -340,6 +353,15 @@ namespace negamax {
         return pv_str;
     }
 
+    moves::Move find_ponder_move(Board& b, const moves::Move best) {
+        if (best == 0) return 0;
+        b.make_move(best);
+        TTEntry entry;
+        const moves::Move ponder = tt::table.probe(b.hash(), entry) ? entry.best_move : 0;
+        b.unmake_move(best);
+        return ponder;
+    }
+
     // Iterative-deepening driver shared by the master and Lazy SMP helpers.
     // The master (is_master) owns UCI info output and the legacy search::
     // mirrors; helpers search silently on their own Board copy and contribute
@@ -455,6 +477,7 @@ namespace negamax {
         search::stop_search = false;
         time_limit_ms = max_time_ms;
         start_time = std::chrono::steady_clock::now();
+        clock_start_ns.store(now_ns(), std::memory_order_relaxed);
         ++global_age;
 
         // Cap the requested depth: ply indexes fixed-size tables (e.g.
@@ -500,6 +523,7 @@ namespace negamax {
             if (list.size() == 0) return 0; // Terminal at root: no legal moves.
             return list.moves[0];
         }
+        search::ponder_move = find_ponder_move(b, best_move_so_far);
         return best_move_so_far;
     }
 }
