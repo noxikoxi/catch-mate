@@ -353,20 +353,11 @@ namespace negamax {
         return pv_str;
     }
 
-    // Second PV move: the TT reply to `best`, checked for legality since the TT
-    // entry may come from a hash collision. Returns 0 if there is none.
     moves::Move find_ponder_move(Board& b, const moves::Move best) {
         if (best == 0) return 0;
         b.make_move(best);
-
-        moves::Move ponder = 0;
         TTEntry entry;
-        if (tt::table.probe(b.hash(), entry) && entry.best_move != 0) {
-            moves::MoveList list;
-            moves::generate_legal_moves(b, list);
-            if (std::find(list.begin(), list.end(), entry.best_move) != list.end()) ponder = entry.best_move;
-        }
-
+        const moves::Move ponder = tt::table.probe(b.hash(), entry) ? entry.best_move : 0;
         b.unmake_move(best);
         return ponder;
     }
