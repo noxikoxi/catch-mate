@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <gtest/gtest.h>
 #include "board.h"
 #include "engine_init.h"
 #include "evaluation.h"
 #include "moves.h"
 #include "negamax.h"
+#include "search_common.h"
 
 using namespace negamax;
 
@@ -40,5 +42,16 @@ TEST_F(PlayTest, SearchFindsProtectMateInOne) {
     board.load_fen_position("rnb1kbnr/pppp1ppp/5q2/8/4pPP1/8/PPPPP2P/RNBQKBNR w KQkq - 0 1");
     const moves::Move best = find_best_move(board, 5);
     EXPECT_EQ(moves::to_string(best), "g1h3");
+}
+
+TEST_F(PlayTest, SearchSetsLegalPonderMove) {
+    const moves::Move best = find_best_move(board, 5);
+    ASSERT_NE(best, 0);
+    ASSERT_NE(search::ponder_move, 0);
+
+    board.make_move(best);
+    moves::MoveList replies;
+    moves::generate_legal_moves(board, replies);
+    EXPECT_NE(std::find(replies.begin(), replies.end(), search::ponder_move), replies.end());
 }
 
