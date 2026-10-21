@@ -364,12 +364,7 @@ namespace negamax {
         if (tt::table.probe(b.hash(), entry) && entry.best_move != 0) {
             moves::MoveList list;
             moves::generate_legal_moves(b, list);
-            for (const auto m : list) {
-                if (m == entry.best_move) {
-                    ponder = m;
-                    break;
-                }
-            }
+            if (std::find(list.begin(), list.end(), entry.best_move) != list.end()) ponder = entry.best_move;
         }
 
         b.unmake_move(best);
