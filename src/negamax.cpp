@@ -334,23 +334,35 @@ namespace negamax {
         return best_score;
     }
 
-    std::string get_pv_line(Board& b, const int depth) {
-        std::string pv_str;
-        std::vector<moves::Move> moves_made;
+    std::vector<moves::Move> get_pv_moves(Board& b, const int depth) {
+        std::vector<moves::Move> pv;
 
         for (int i = 0; i < depth; i++) {
             TTEntry pv_entry;
             if (!tt::table.probe(b.hash(), pv_entry) || pv_entry.best_move == 0) break;
-            pv_str += moves::to_string(pv_entry.best_move) + " ";
             b.make_move(pv_entry.best_move);
-            moves_made.push_back(pv_entry.best_move);
+            pv.push_back(pv_entry.best_move);
         }
 
-        for (int i = moves_made.size() - 1; i >= 0; --i) {
-            b.unmake_move(moves_made[i]);
+        for (int i = static_cast<int>(pv.size()) - 1; i >= 0; --i) {
+            b.unmake_move(pv[i]);
         }
 
-        return pv_str;
+        return pv;
+    }
+
+    void print_uci_info(const search::SearchInfo& info) {
+        std::cout << "info depth " << info.depth << " "
+            << " seldepth " << info.seldepth << " ";
+        if (info.mate_in != 0) std::cout << "score mate " << info.mate_in;
+        else std::cout << "score cp " << info.score_cp;
+
+        std::cout << " nodes " << info.nodes
+            << " nps " << info.nps
+            << " time " << info.time_ms
+            << " pv ";
+        for (const auto m : info.pv) std::cout << moves::to_string(m, true) << " ";
+        std::cout << std::endl;
     }
 
     moves::Move find_ponder_move(Board& b, const moves::Move best) {
@@ -426,29 +438,25 @@ namespace negamax {
                 search::nodes = smp::total_nodes();
                 search::max_seldepth = smp::max_seldepth();
 
-                // In UCI style
-                if (config::verbose) {
-                    auto end_time = std::chrono::steady_clock::now();
+                if (search::on_info || config::verbose) {
+                    const auto end_time = std::chrono::steady_clock::now();
                     const auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
-                    const U64 nps = diff > 0 ? (search::nodes * 1000) / diff : search::nodes;
-                    std::string pv = get_pv_line(b, depth);
 
-                    std::cout << "info depth " << depth << " "
-                        << " seldepth " << search::max_seldepth << " ";
-
-                    // Convert score to "moves to mate"
+                    search::SearchInfo info;
+                    info.depth = depth;
+                    info.seldepth = search::max_seldepth;
+                    info.score_cp = last_score;
                     if (std::abs(last_score) > MATE_THRESHOLD) {
                         const int mate_in_moves = (MATE_VALUE - std::abs(last_score) + 1) / 2;
-                        std::cout << "score mate " << (last_score > 0 ? mate_in_moves : -mate_in_moves);
-                    } else {
-                        // Normal score in centipawns
-                        std::cout << "score cp " << last_score;
+                        info.mate_in = last_score > 0 ? mate_in_moves : -mate_in_moves;
                     }
+                    info.nodes = search::nodes;
+                    info.nps = diff > 0 ? (search::nodes * 1000) / diff : search::nodes;
+                    info.time_ms = static_cast<int>(diff);
+                    info.pv = get_pv_moves(b, depth);
 
-                    std::cout << " nodes " << search::nodes
-                        << " nps " << nps
-                        << " time " << diff
-                        << " pv " << pv << std::endl;
+                    if (search::on_info) search::on_info(info);
+                    else print_uci_info(info);
                 }
             }
 
