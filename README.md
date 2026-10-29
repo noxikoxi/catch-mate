@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="200" alt="CatchMate logo"></p>
+
 # ♟️ ChessEngine — Minimax (catch-mate)
 
 This repository contains the classical search engine for the ChessEngine project (developed as part of a Master's thesis): a **Negamax** search with alpha-beta pruning, a transposition table, and PeSTO-style position evaluation.
