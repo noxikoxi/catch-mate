@@ -13,7 +13,7 @@ constexpr int RFP_MARGIN_BASE = 120;
 constexpr int CHECK_TIME_AFTER_NODES = 2048;
 
 constexpr auto author = "Tomasz Cach";
-constexpr auto name = "CatchMate v1.1.0";
+constexpr auto name = "CatchMate v1.3.0";
 } // namespace config
 
 #endif // CONFIG_H

@@ -21,5 +21,7 @@ cc_binary(
     srcs = ["main.cpp"],
     deps = [
         ":engine_lib",
+        "@catch_chess_core//src/tui:tui",
+        "@cli11",
     ],
 )
