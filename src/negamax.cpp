@@ -132,6 +132,24 @@ namespace negamax {
         if (search::stop_search) return alpha;
         worker.nodes.fetch_add(1, std::memory_order_relaxed);
         if (ply > worker.seldepth.load(std::memory_order_relaxed)) worker.seldepth.store(ply, std::memory_order_relaxed);
+
+        // In check standing pat is not an option: search every evasion, none means mate
+        if (b.is_in_check()) {
+            moves::MoveList evasions;
+            moves::generate_legal_moves(b, evasions);
+            if (evasions.size() == 0) return -MATE_VALUE + ply;
+
+            for (const auto m : evasions) {
+                b.make_move(m);
+                const int score = -quiescence(b, -beta, -alpha, ply+1, worker);
+                b.unmake_move(m);
+
+                if (score >= beta) { return beta;}
+                if (score > alpha) { alpha = score;}
+            }
+            return alpha;
+        }
+
         const int eval = evaluate_board(b, worker.pawn_table);
 
         // beta cutoff
@@ -176,7 +194,7 @@ namespace negamax {
         return alpha;
     }
 
-    int negamax(Board &b, const int depth, const int ply, int alpha, const int beta, Worker& worker, const moves::Move previous_move=0) {
+    int negamax(Board &b, int depth, const int ply, int alpha, const int beta, Worker& worker, const moves::Move previous_move=0) {
         check_time(worker);
         if (search::stop_search) return alpha;
         worker.nodes.fetch_add(1, std::memory_order_relaxed);
@@ -185,6 +203,13 @@ namespace negamax {
         if (ply > 0 && (b.is_repetition() || b.is_fifty_moves())) {
             return 0;
         }
+
+        // Ply-indexed tables end at MAX_PLY, and check extensions can push a line past the nominal depth
+        if (ply >= MAX_PLY - 1) return evaluate_board(b, worker.pawn_table);
+
+        // --- CHECK EXTENSION ---
+        // Never stop at the horizon while in check: search the evasions one ply deeper
+        if (b.is_in_check()) ++depth;
 
         const int old_alpha = alpha;
         TTEntry tt_entry;
@@ -227,7 +252,7 @@ namespace negamax {
         }
 
         if (depth <= 0) {
-            return quiescence(b, alpha, beta, ply+1, worker);
+            return quiescence(b, alpha, beta, ply, worker);
         }
 
         const moves::Move tt_move = tt_hit ? tt_entry.best_move : 0;
