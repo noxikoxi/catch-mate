@@ -182,7 +182,7 @@ namespace negamax {
         worker.nodes.fetch_add(1, std::memory_order_relaxed);
 
         // Draw
-        if (ply > 0 && (b.is_repetition() || b.is_fifty_moves())) {
+        if (ply > 0 && (b.is_repetition(1) || b.is_fifty_moves())) {
             return 0;
         }
 

@@ -55,3 +55,19 @@ TEST_F(PlayTest, SearchSetsLegalPonderMove) {
     EXPECT_NE(std::find(replies.begin(), replies.end(), search::ponder_move), replies.end());
 }
 
+
+TEST_F(PlayTest, SearchScoresRepetitionAsDraw) {
+    // Black is lost, but Nc6-b8 brings back the starting position.
+    board.load_fen_position("1n2k3/8/8/8/8/8/8/R2QK3 w - - 0 1");
+    for (const auto* m : {"a1a2", "b8c6", "a2a1"}) {
+        board.make_move(moves::parse_string_to_move(board, m));
+    }
+
+    int score = -1;
+    search::on_info = [&](const search::SearchInfo& info) { score = info.score_cp; };
+    const moves::Move best = find_best_move(board, 6);
+    search::on_info = nullptr;
+
+    EXPECT_EQ(moves::to_string(best, true), "c6b8");
+    EXPECT_EQ(score, 0);
+}
