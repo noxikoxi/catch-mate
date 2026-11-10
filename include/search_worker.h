@@ -11,6 +11,8 @@
 namespace negamax {
     constexpr int MAX_PLY = 128;
     constexpr int DEPTH_LIMIT = 128;
+    // History scores are kept within +-MAX_HISTORY ("history gravity")
+    constexpr int MAX_HISTORY = 3900;
 
     // Per-thread search state. Each SMP worker owns one instance; no member is
     // shared between threads, so the search can run without locks as long as
@@ -18,7 +20,7 @@ namespace negamax {
     struct Worker {
         moves::Move killer_moves[MAX_PLY][2] = {};
         moves::Move counter_moves[64][64] = {};
-        U64 history[2][64][64] = {};
+        int history[2][64][64] = {};
         PawnEntry pawn_table[config::PAWN_HASH_TABLE_SIZE] = {};
 
         std::atomic<U64> nodes{0};
