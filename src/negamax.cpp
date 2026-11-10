@@ -47,7 +47,7 @@ namespace negamax {
     }
 
     void check_time(const Worker& worker, const int nodes_check=config::CHECK_TIME_AFTER_NODES) {
-        if ((worker.nodes.load(std::memory_order_relaxed) & nodes_check) == 0) {
+        if ((worker.nodes.load(std::memory_order_relaxed) & (nodes_check - 1)) == 0) {
             if (search::pondering.load(std::memory_order_acquire)) return;
             const int64_t elapsed_ms = (now_ns() - clock_start_ns.load(std::memory_order_relaxed)) / 1'000'000;
             if (elapsed_ms >= time_limit_ms) {
