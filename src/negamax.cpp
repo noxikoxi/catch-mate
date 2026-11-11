@@ -66,7 +66,7 @@ namespace negamax {
     // Winning Captures: 10,000 - 18,900
     // Killer Moves: 9,000 - 9,500
     // Countermoves: 8,000
-    // History Moves:  0 - 7,999
+    // History Moves:  100 - 7,900
     // Losing Trades: 0 - 100
     U64 get_move_score(const moves::Move move, const moves::Move tt_move, const int ply, const Board& b, const moves::Move previous_move, const Worker& worker) {
         if (move == tt_move) return 100000;
@@ -99,10 +99,13 @@ namespace negamax {
         }
 
         // Quiet moves from history
-        U64 hist_score = worker.history[b.color_to_move][from][to];
-        if (hist_score > 7899) hist_score = 7899;
+        return 4000 + worker.history[b.color_to_move][from][to];
+    }
 
-        return 100 + hist_score;
+    // Moves h towards +-MAX_HISTORY by bonus, slower the closer it already is
+    void update_history(Worker& worker, const int color, const moves::Move m, const int bonus) {
+        int& h = worker.history[color][moves::get_from(m)][moves::get_to(m)];
+        h += bonus - h * std::abs(bonus) / MAX_HISTORY;
     }
 
     inline int get_capture_score(const moves::Move move, const Board& b) {
@@ -334,7 +337,14 @@ namespace negamax {
                     worker.killer_moves[ply][1] = worker.killer_moves[ply][0];
                     worker.killer_moves[ply][0] = m;
 
-                    worker.history[b.color_to_move][moves::get_from(m)][moves::get_to(m)] += depth * depth;
+                    // Reward the cutoff move, penalise the quiet moves tried before it
+                    const int bonus = std::min(depth * depth, MAX_HISTORY / 4);
+                    update_history(worker, b.color_to_move, m, bonus);
+                    for (int j = 0; j < i; ++j) {
+                        if (const auto fj = moves::get_flag(list.moves[j]); fj != moves::CAPTURE && fj != moves::EN_PASSANT) {
+                            update_history(worker, b.color_to_move, list.moves[j], -bonus);
+                        }
+                    }
 
                     if (previous_move != 0) {
                         worker.counter_moves[moves::get_from(previous_move)][moves::get_to(previous_move)] = m;
