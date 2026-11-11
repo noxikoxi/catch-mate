@@ -44,6 +44,19 @@ TEST_F(PlayTest, SearchFindsProtectMateInOne) {
     EXPECT_EQ(moves::to_string(best), "g1h3");
 }
 
+TEST_F(PlayTest, SearchSeesMateThroughChecks) {
+    // Qe6+ Kh8 Nf7+ Kg8 Nxd8+ Kh8 Qe8#: every White move is a check
+    board.load_fen_position("3r2k1/6pp/8/6N1/8/B7/4QPPP/6K1 w - - 0 1");
+
+    int mate_in = 0;
+    search::on_info = [&](const search::SearchInfo& info) { mate_in = info.mate_in; };
+    const moves::Move best = find_best_move(board, 5);
+    search::on_info = nullptr;
+
+    EXPECT_EQ(moves::to_string(best, true), "e2e6");
+    EXPECT_EQ(mate_in, 4);
+}
+
 TEST_F(PlayTest, SearchSetsLegalPonderMove) {
     const moves::Move best = find_best_move(board, 5);
     ASSERT_NE(best, 0);
