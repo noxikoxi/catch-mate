@@ -147,9 +147,6 @@ namespace negamax {
         }
 
         for (int i = 0; i < captures.size(); ++i) {
-            // Skip not worth trades
-            if (see(b, captures.moves[i]) < 0) continue;
-
             for (int j = i + 1; j < captures.size(); ++j) {
                 if (scores[j] > scores[i]) {
                     std::swap(scores[i], scores[j]);
@@ -158,6 +155,9 @@ namespace negamax {
             }
 
             const moves::Move m = captures.moves[i];
+
+            // Skip not worth trades
+            if (see(b, m) < 0) continue;
 
             b.make_move(m);
 
