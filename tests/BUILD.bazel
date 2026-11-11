@@ -17,3 +17,12 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+cc_test(
+    name = "see",
+    srcs = ["test_see.cpp"],
+    deps = [
+        "//src:engine_lib",
+        "@googletest//:gtest_main",
+    ],
+)

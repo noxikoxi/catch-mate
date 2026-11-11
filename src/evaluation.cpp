@@ -710,7 +710,8 @@ int see(const Board &b, const moves::Move m) {
     const auto to = moves::get_to(m);
 
     const auto piece_board= b.get_piece_board();
-    const PIECE_TYPE captured = piece_board[to];
+    // En passant captures a pawn that is not on the target square
+    const PIECE_TYPE captured = moves::get_flag(m) == moves::EN_PASSANT ? PAWN : piece_board[to];
     PIECE_TYPE attacker = piece_board[from];
 
     auto occ = b.occupied_bitboards[BOTH];
