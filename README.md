@@ -2,7 +2,7 @@
 
 # ♟️ CatchMate (`catch-mate`)
 
-A classical **C++23** UCI chess engine originally developed as part of a Master's thesis and actively maintained since. Built around **Negamax with alpha-beta pruning (PVS)**, **Lazy SMP** multithreading, a lockless transposition table, and a tapered hand-crafted evaluation.
+A classical **C++23** UCI chess engine originally developed as part of the Master's thesis *"Implementation and Comparative Analysis of Chess Algorithms"* and actively maintained since. Built around **Negamax with alpha-beta pruning (PVS)**, **Lazy SMP** multithreading, a lockless transposition table, and a tapered hand-crafted evaluation.
 
 Board representation, move generation, the UCI protocol, and the terminal UI live in the separate [`catch-chess-core`](https://github.com/noxikoxi/catch-chess-core) repository — this repo implements the search, evaluation, transposition table, and multithreading layer on top of it.
 
