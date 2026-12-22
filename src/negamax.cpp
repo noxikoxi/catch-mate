@@ -60,15 +60,23 @@ namespace negamax {
         clock_start_ns.store(now_ns(), std::memory_order_relaxed);
     }
 
+    // Least-Valuable-Attacker values for MVV-LVA (King capped so KxQ > PxP).
+    constexpr int LVA_VALUES[6] = { 100, 300, 300, 500, 900, 950 };
+
+    inline bool is_quiet_flag(const moves::MoveFlag flag) {
+        return flag != moves::CAPTURE && flag != moves::EN_PASSANT && flag < moves::PROMOTION_KNIGHT;
+    }
+
     // Moves Ordering
     // TT Move: 100,000
-    // Promotions: 15,000 - 15,900
+    // Queen Promotions: 15,900 - 16,900
+    // Underpromotions: 15,000
     // Winning Captures: 10,000 - 18,900
     // Killer Moves: 9,000 - 9,500
     // Countermoves: 8,000
     // History Moves:  100 - 7,900
     // Losing Trades: 0 - 100
-    U64 get_move_score(const moves::Move move, const moves::Move tt_move, const int ply, const Board& b, const moves::Move previous_move, const Worker& worker) {
+    int get_move_score(const moves::Move move, const moves::Move tt_move, const int ply, const Board& b, const moves::Move previous_move, const Worker& worker) {
         if (move == tt_move) return 100000;
 
         const auto flag = moves::get_flag(move);
@@ -78,8 +86,9 @@ namespace negamax {
 
         // Promotions are good
         if (flag >= moves::PROMOTION_KNIGHT) {
-            const int promo_bonus = (flag == moves::PROMOTION_QUEEN) ? 900 : 0;
-            return 15000 + promo_bonus;
+            if (flag == moves::PC_QUEEN) return 16000 + CAPTURES_VALUES[b.get_piece_board()[to]];
+            if (flag == moves::PROMOTION_QUEEN) return 15900;
+            return 15000;
         }
 
         // MVV-LVA (most valuable victim - least valuable attacker) with SEE
@@ -108,16 +117,18 @@ namespace negamax {
         h += bonus - h * std::abs(bonus) / MAX_HISTORY;
     }
 
-    inline int get_capture_score(const moves::Move move, const Board& b) {
+    int get_capture_score(const moves::Move move, const Board& b) {
         const auto flag = moves::get_flag(move);
 
         if (flag >= moves::PROMOTION_KNIGHT) {
-            return 8000 + (flag == moves::PROMOTION_QUEEN ? 900 : 0);
+            if (flag == moves::PC_QUEEN) return 11000 + CAPTURES_VALUES[b.get_piece_board()[moves::get_to(move)]];
+            if (flag == moves::PROMOTION_QUEEN) return 10900;
+            return 500 + CAPTURES_VALUES[moves::get_promoted_piece(flag)];
         }
 
         if (flag == moves::EN_PASSANT) {
             // Pawn is a victim and attacker
-            return 1000 + (100 * 10) - 100;
+            return 1000 + (CAPTURES_VALUES[PAWN] * 10) - LVA_VALUES[PAWN];
         }
 
         // MVV-LVA
@@ -127,7 +138,7 @@ namespace negamax {
         const PIECE_TYPE attacker = b.get_piece_board()[from];
         const PIECE_TYPE victim = b.get_piece_board()[to];
 
-        return 1000 + (CAPTURES_VALUES[victim] * 10) - CAPTURES_VALUES[attacker];
+        return 1000 + (CAPTURES_VALUES[victim] * 10) - LVA_VALUES[attacker];
     }
 
     int quiescence(Board &b, int alpha, const int beta, const int ply, Worker& worker) {
@@ -135,6 +146,7 @@ namespace negamax {
         if (search::stop_search) return alpha;
         worker.nodes.fetch_add(1, std::memory_order_relaxed);
         if (ply > worker.seldepth.load(std::memory_order_relaxed)) worker.seldepth.store(ply, std::memory_order_relaxed);
+        if (ply >= MAX_PLY - 1) return evaluate_board(b, worker.pawn_table);
 
         // In check standing pat is not an option: search every evasion, none means mate
         if (b.is_in_check()) {
@@ -162,22 +174,29 @@ namespace negamax {
         moves::MoveList captures;
         moves::generate_moves_qsearch(b, captures);
 
-        std::vector<int> scores(captures.size());
-        for (int i = 0; i < captures.size(); ++i) {
+        int scores[moves::MAX_LEGAL_MOVES];
+        const int captures_count = captures.size();
+        for (int i = 0; i < captures_count; ++i) {
             scores[i] = get_capture_score(captures.moves[i], b);
         }
 
-        for (int i = 0; i < captures.size(); ++i) {
-            for (int j = i + 1; j < captures.size(); ++j) {
-                if (scores[j] > scores[i]) {
-                    std::swap(scores[i], scores[j]);
-                    std::swap(captures.moves[i], captures.moves[j]);
+        for (int i = 0; i < captures_count; ++i) {
+            int best_idx = i;
+            int best_score = scores[i];
+            for (int j = i + 1; j < captures_count; ++j) {
+                if (scores[j] > best_score) {
+                    best_score = scores[j];
+                    best_idx = j;
                 }
+            }
+            if (best_idx != i) {
+                std::swap(scores[i], scores[best_idx]);
+                std::swap(captures.moves[i], captures.moves[best_idx]);
             }
 
             const moves::Move m = captures.moves[i];
 
-            // Skip not worth trades
+            // Skip losing trades
             if (see(b, m) < 0) continue;
 
             b.make_move(m);
@@ -212,7 +231,8 @@ namespace negamax {
 
         // --- CHECK EXTENSION ---
         // Never stop at the horizon while in check: search the evasions one ply deeper
-        if (b.is_in_check()) ++depth;
+        const bool in_check = b.is_in_check();
+        if (in_check) ++depth;
 
         const int old_alpha = alpha;
         TTEntry tt_entry;
@@ -227,7 +247,7 @@ namespace negamax {
 
         // --- REVERSE FUTILITY PRUNING (Static Null Move Pruning) ---
         // Should work only on low depth
-        if (depth <= 3 && !b.is_in_check() && std::abs(beta) < MATE_THRESHOLD) {
+        if (depth <= 3 && !in_check && std::abs(beta) < MATE_THRESHOLD) {
             const int margin = config::RFP_MARGIN_BASE * depth; // Error margin, depending on depth
             if (evaluate_board(b, worker.pawn_table) - margin >= beta) {
                 return beta; // Cutoff: Position is so good, that probably we will win every move
@@ -235,7 +255,7 @@ namespace negamax {
         }
 
         // --- NULL MOVE PRUNING ---
-        if (depth >= 3 && ply > 0 && !b.is_in_check()) {
+        if (depth >= 3 && ply > 0 && !in_check) {
             // Avoid NMP with only pawns and king position
             const U64 pieces = b.occupied_bitboards[b.color_to_move];
             const U64 pawns = b.get_piece_bitboard(b.color_to_move, PAWN);
@@ -263,15 +283,13 @@ namespace negamax {
         moves::generate_legal_moves(b, list);
 
         if (list.size() == 0) { // No legal moves, game over
-            if (b.is_square_attacked(b.king_sq[b.color_to_move], static_cast<COLOR>(b.color_to_move ^ 1))) {
-                return -MATE_VALUE + ply;
-            }
-            return 0; // Pat
+            return in_check ? (-MATE_VALUE + ply) : 0;
         }
 
-        // Points for moves
-        std::vector<U64> scores(list.size());
-        for (int i = 0; i < list.size(); ++i) {
+        // Points for moves (stack-allocated to avoid per-node heap allocations)
+        int scores[moves::MAX_LEGAL_MOVES];
+        const int move_count = list.size();
+        for (int i = 0; i < move_count; ++i) {
             scores[i] = get_move_score(list.moves[i], tt_move, ply, b, previous_move, worker);
         }
 
@@ -279,50 +297,51 @@ namespace negamax {
         int best_score = -MATE_VALUE - 1;
 
         // main loop
-        for (int i = 0; i < list.size(); ++i) {
-            for (int j = i + 1; j < list.size(); ++j) {
-                if (scores[j] > scores[i]) {
-                    std::swap(scores[i], scores[j]);
-                    std::swap(list.moves[i], list.moves[j]);
+        for (int i = 0; i < move_count; ++i) {
+            int best_idx = i;
+            int best_move_score = scores[i];
+            for (int j = i + 1; j < move_count; ++j) {
+                if (scores[j] > best_move_score) {
+                    best_move_score = scores[j];
+                    best_idx = j;
                 }
             }
+            if (best_idx != i) {
+                std::swap(scores[i], scores[best_idx]);
+                std::swap(list.moves[i], list.moves[best_idx]);
+            }
             const auto m = list.moves[i];
+            const auto flag = moves::get_flag(m);
             int score = 0;
 
             b.make_move(m);
 
             // --- Principle Variation Search ---
             if (i == 0) {
-                // First move with full window
+                // First move with full window (never re-search with identical window)
                 score = -negamax(b, depth - 1, ply + 1, -beta, -alpha, worker, m);
-            }else{
-                // Other moves on null window
-
+            } else {
                 // --- LATE MOVE REDUCTION ---
-                if (depth >= 3 && i >= 4 && !b.is_in_check()) {
-                    const auto flag = moves::get_flag(m);
-                    // Only reduce quiet moves (not captures, not promotions, not killers)
-                    if (flag != moves::CAPTURE && flag != moves::EN_PASSANT && flag < moves::PROMOTION_KNIGHT &&
-                        m != worker.killer_moves[ply][0] && m != worker.killer_moves[ply][1]) {
-
-                        const int reduction = (i > 12) ? 2 : 1; // Reduce more for very late moves
-                        // Search with reduced depth just to see if this move is bad, null window (-alpha-1, -alpha)
-                        score = -negamax(b, depth - 1 - reduction, ply + 1, -alpha - 1, -alpha, worker, m);
-                    }else {
-                        // Without depth reduction, but still null window from PVS
+                const bool can_reduce = depth >= 3 && i >= 4 &&
+                                        is_quiet_flag(flag) &&
+                                        m != worker.killer_moves[ply][0] && m != worker.killer_moves[ply][1] &&
+                                        !b.is_in_check();
+                if (can_reduce) {
+                    const int reduction = (i > 12) ? 2 : 1; // Reduce more for very late moves
+                    score = -negamax(b, depth - 1 - reduction, ply + 1, -alpha - 1, -alpha, worker, m);
+                    // Verify reduced fail-high at full depth (even in zero-window nodes)
+                    if (score > alpha) {
                         score = -negamax(b, depth - 1, ply + 1, -alpha - 1, -alpha, worker, m);
                     }
-                }else {
-                    // Move not qualified for reduction, but still null window from PVS
+                } else {
+                    // Without depth reduction, still null window from PVS
                     score = -negamax(b, depth - 1, ply + 1, -alpha - 1, -alpha, worker, m);
                 }
-            }
 
-            // Full Search required
-            // score > alpha means this move can be better than the first one
-            // if score >= beta, opponent won't allow us to play this move, full search not needed
-            if (score > alpha && score < beta) {
-                score = -negamax(b, depth - 1, ply + 1, -beta, -alpha, worker, m);
+                // Full-window re-search when a null-window move improves alpha inside a PV window
+                if (score > alpha && score < beta) {
+                    score = -negamax(b, depth - 1, ply + 1, -beta, -alpha, worker, m);
+                }
             }
 
             b.unmake_move(m);
@@ -333,15 +352,17 @@ namespace negamax {
             }
 
             if (score >= beta) {
-                if (const auto f = moves::get_flag(m); f != moves::CAPTURE && f != moves::EN_PASSANT) {
-                    worker.killer_moves[ply][1] = worker.killer_moves[ply][0];
-                    worker.killer_moves[ply][0] = m;
+                if (is_quiet_flag(flag)) {
+                    if (worker.killer_moves[ply][0] != m) {
+                        worker.killer_moves[ply][1] = worker.killer_moves[ply][0];
+                        worker.killer_moves[ply][0] = m;
+                    }
 
                     // Reward the cutoff move, penalise the quiet moves tried before it
                     const int bonus = std::min(depth * depth, MAX_HISTORY / 4);
                     update_history(worker, b.color_to_move, m, bonus);
                     for (int j = 0; j < i; ++j) {
-                        if (const auto fj = moves::get_flag(list.moves[j]); fj != moves::CAPTURE && fj != moves::EN_PASSANT) {
+                        if (is_quiet_flag(moves::get_flag(list.moves[j]))) {
                             update_history(worker, b.color_to_move, list.moves[j], -bonus);
                         }
                     }

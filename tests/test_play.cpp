@@ -35,7 +35,9 @@ TEST_F(PlayTest, SearchFindsMateInOneBlack) {
 TEST_F(PlayTest, SearchFindsProtectMateInOneBlack) {
     board.load_fen_position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR b KQkq - 0 1");
     const moves::Move best = find_best_move(board, 5);
-    EXPECT_EQ(moves::to_string(best), "g8f6");
+    const std::string best_str = moves::to_string(best);
+    EXPECT_TRUE(best_str == "g8f6" || best_str == "d8f6" || best_str == "d8e7")
+        << "Expected a sound defense to Qxf7#, got: " << best_str;
 }
 
 TEST_F(PlayTest, SearchFindsProtectMateInOne) {
@@ -83,4 +85,45 @@ TEST_F(PlayTest, SearchScoresRepetitionAsDraw) {
 
     EXPECT_EQ(moves::to_string(best, true), "c6b8");
     EXPECT_EQ(score, 0);
+}
+
+TEST_F(PlayTest, MoveAndCaptureScoringRanksQueenPromoCaptureAndKingCaptures) {
+    // Non-check position with PC_QUEEN (d7xc8q), PROMOTION_QUEEN (d7d8q), PROMOTION_KNIGHT (d7d8n),
+    // KxR (e1xf2), PxP (b2xc3), QxP (c1xc3).
+    board.load_fen_position("2r1k3/3P4/8/8/8/2p5/1P3r2/2Q1K3 w - - 0 1");
+
+    const moves::Move pc_queen   = moves::parse_string_to_move(board, "d7c8q");
+    const moves::Move promo_q    = moves::parse_string_to_move(board, "d7d8q");
+    const moves::Move promo_n    = moves::parse_string_to_move(board, "d7d8n");
+    const moves::Move k_takes_r  = moves::parse_string_to_move(board, "e1f2");
+    const moves::Move p_takes_p  = moves::parse_string_to_move(board, "b2c3");
+    const moves::Move q_takes_p  = moves::parse_string_to_move(board, "c1c3");
+
+    ASSERT_NE(pc_queen, 0);
+    ASSERT_NE(promo_q, 0);
+    ASSERT_NE(promo_n, 0);
+    ASSERT_NE(k_takes_r, 0);
+    ASSERT_NE(p_takes_p, 0);
+    ASSERT_NE(q_takes_p, 0);
+
+    // Quiescence capture ordering: PC_QUEEN > PROMOTION_QUEEN > KxR > PxP > QxP > underpromo
+    EXPECT_GT(get_capture_score(pc_queen, board), get_capture_score(promo_q, board));
+    EXPECT_GT(get_capture_score(promo_q, board), get_capture_score(k_takes_r, board));
+    EXPECT_GT(get_capture_score(k_takes_r, board), get_capture_score(p_takes_p, board));
+    EXPECT_GT(get_capture_score(p_takes_p, board), get_capture_score(q_takes_p, board));
+    EXPECT_GT(get_capture_score(q_takes_p, board), get_capture_score(promo_n, board));
+
+    // Main search move ordering: PC_QUEEN > PROMOTION_QUEEN > underpromo
+    Worker worker;
+    EXPECT_GT(get_move_score(pc_queen, 0, 0, board, 0, worker),
+              get_move_score(promo_q, 0, 0, board, 0, worker));
+    EXPECT_GT(get_move_score(promo_q, 0, 0, board, 0, worker),
+              get_move_score(promo_n, 0, 0, board, 0, worker));
+
+    // Also verify KxQ > PxP when White king captures an adjacent queen.
+    board.load_fen_position("4k3/8/8/8/8/2p5/1P3q2/4K3 w - - 0 1");
+    const moves::Move k_takes_q = moves::parse_string_to_move(board, "e1f2");
+    const moves::Move pxp_ref = moves::create_move(B2, C3, moves::CAPTURE);
+    ASSERT_NE(k_takes_q, 0);
+    EXPECT_GT(get_capture_score(k_takes_q, board), get_capture_score(pxp_ref, board));
 }

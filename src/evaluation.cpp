@@ -708,43 +708,46 @@ U64 get_least_valuable_attacker(const U64 attackers, const COLOR color, const Bo
 int see(const Board &b, const moves::Move m) {
     const auto from = moves::get_from(m);
     const auto to = moves::get_to(m);
+    const auto flag = moves::get_flag(m);
 
-    const auto piece_board= b.get_piece_board();
+    const auto piece_board = b.get_piece_board();
     // En passant captures a pawn that is not on the target square
-    const PIECE_TYPE captured = moves::get_flag(m) == moves::EN_PASSANT ? PAWN : piece_board[to];
-    PIECE_TYPE attacker = piece_board[from];
+    const PIECE_TYPE captured = (flag == moves::EN_PASSANT) ? PAWN : piece_board[to];
+    const PIECE_TYPE promoted = moves::get_promoted_piece(flag);
+    PIECE_TYPE attacker = (promoted != NO_PIECE) ? promoted : piece_board[from];
 
     auto occ = b.occupied_bitboards[BOTH];
     auto attackers = b.get_attackers_at_square(to, occ);
 
     U64 from_bb = 1ULL << from;
-    const U64 sliding_pieces = b.get_combined_bitboard(BISHOP, ROOK, QUEEN, BISHOP+6, ROOK+6, QUEEN+6);
+    const U64 x_ray_pieces = b.get_combined_bitboard(
+        PAWN, BISHOP, ROOK, QUEEN, PAWN + 6, BISHOP + 6, ROOK + 6, QUEEN + 6);
 
     // Gain array to store potential score at each step
     int gain[32], d = 0;
-    gain[0] = CAPTURES_VALUES[captured];
+    gain[0] = (captured == NO_PIECE) ? 0 : CAPTURES_VALUES[captured];
+    if (promoted != NO_PIECE) {
+        gain[0] += CAPTURES_VALUES[promoted] - CAPTURES_VALUES[PAWN];
+    }
 
     // Simulate trades
     do {
         d++;
         gain[d] = CAPTURES_VALUES[attacker] - gain[d - 1];
 
-        // Return if failed trade
-        if (std::max(-gain[d-1], gain[d]) < 0) break;
-
         // Update bitboards
         attackers ^= from_bb;
         occ ^= from_bb;
 
         // Update new attacks (x-ray attacks)
-        if (from_bb & sliding_pieces) {
+        if (from_bb & x_ray_pieces) {
             attackers |= b.get_sliding_attackers(to, occ);
         }
 
         attackers &= occ;
 
         from_bb = get_least_valuable_attacker(attackers, static_cast<COLOR>((b.color_to_move + d) % 2), b, attacker);
-    }while (from_bb);
+    } while (from_bb);
 
     // Backtrack gains
     while (--d > 0) {
